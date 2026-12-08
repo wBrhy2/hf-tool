@@ -57,9 +57,9 @@ do_resume() {
   fi
 
   # The CLI can exit 0 while leaving an .incomplete blob behind (see upstream
-  # issue #4223), so a successful download only counts when hf-verify agrees.
+  # issue #4223), so a successful download only counts when hf-tool --verify agrees.
   envs="export HF_HUB_DISABLE_UPDATE_CHECK=1 HF_HUB_DOWNLOAD_TIMEOUT=60 HF_HUB_DISABLE_PROGRESS_BARS=1 HF_HUB_DISABLE_XET=1 HF_HUB_CACHE=$(printf '%q' "$HUB") HF_TOOLS_HUB=$(printf '%q' "$HUB");"
-  cmd="$envs fails=0; until $HF_BIN download $(printf '%q ' "$REPO" "$@") --max-workers $WORKERS && $SELF_DIR/hf-verify $(printf '%q' "$REPO") --quiet; do rc=\$?; fails=\$((fails+1)); if [ \$fails -ge 20 ]; then echo \"[watchdog] giving up after \$fails failures\"; break; fi; echo \"[watchdog] download/verify exit=\$rc fail=\$fails \$(date)\"; sleep 15; done 2>&1 | tee -a $log"
+  cmd="$envs fails=0; until $HF_BIN download $(printf '%q ' "$REPO" "$@") --max-workers $WORKERS && $SELF_DIR/hf-tool --verify $(printf '%q' "$REPO") --quiet; do rc=\$?; fails=\$((fails+1)); if [ \$fails -ge 20 ]; then echo \"[watchdog] giving up after \$fails failures\"; break; fi; echo \"[watchdog] download/verify exit=\$rc fail=\$fails \$(date)\"; sleep 15; done 2>&1 | tee -a $log"
   tmux new -d -s "$name" "$cmd"
 
   echo "started: tmux session $name, log $log"
