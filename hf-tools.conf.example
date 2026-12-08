@@ -1,0 +1,25 @@
+# hf-tools configuration
+# Copy to ~/.config/hf-tools/hf-tools.conf and edit.
+# All values may also be set as environment variables; real env wins over
+# this file, and CLI arguments win over both.
+
+# Hub cache directory (contains models--org--name/ and datasets--... dirs).
+# Fallback: $HF_HUB_CACHE, then $HF_HOME/hub, then ~/.cache/huggingface/hub
+#HF_TOOLS_HUB=/data/hf/hub
+
+# The pinned hf client (huggingface_hub < 1.18 - resume dies at 1.18).
+# Fallback: 'hf' from PATH.
+#HF_TOOLS_CLIENT=/opt/hf-1.17/bin/hf
+
+# Python that can import huggingface_hub (used by hf-status / hf-verify for
+# repo listings). Fallback: python next to HF_TOOLS_CLIENT.
+#HF_TOOLS_PYTHON=/opt/hf-1.17/bin/python
+
+# Parallel files for hf download
+#HF_TOOLS_WORKERS=4
+
+# Where session logs land (tmux tee target, hf-status counters)
+#HF_TOOLS_LOG_DIR=$HOME/.local/state/hf-tools
+
+# tmux session name prefix
+#HF_TOOLS_SESSION_PREFIX=hf-

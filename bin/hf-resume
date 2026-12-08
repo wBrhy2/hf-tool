@@ -1,0 +1,148 @@
+#!/usr/bin/env bash
+# hf-resume <repo_id> [extra args forwarded to 'hf download']
+# Resumable model download in a per-repo tmux watchdog using a huggingface_hub
+# < 1.18 client (the last series that resumes partial downloads across runs).
+#
+#   hf-resume --list   show running download sessions
+#   hf-resume         show incomplete downloads, pick one, resume it
+#   hf-resume <repo_id> [extra hf download args]   start/continue a download directly
+#
+# Config: ~/.config/hf-tools/hf-tools.conf (see hf-tools.conf.example) or
+# HF_TOOLS_* environment variables.
+set -euo pipefail
+
+SELF_DIR=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
+CFG="${HF_TOOLS_CONFIG:-$HOME/.config/hf-tools/hf-tools.conf}"
+if [ -f "$CFG" ]; then . "$CFG"; fi
+HUB="${HF_TOOLS_HUB:-${HF_HUB_CACHE:-$HOME/.cache/huggingface/hub}}"
+HF_BIN="${HF_TOOLS_CLIENT:-$(command -v hf 2>/dev/null || echo /root/hf-env/bin/hf)}"
+PYBIN="${HF_TOOLS_PYTHON:-$(dirname "$HF_BIN")/python}"
+LOG_DIR="${HF_TOOLS_LOG_DIR:-$HOME/.local/state/hf-tools}"
+WORKERS="${HF_TOOLS_WORKERS:-4}"
+PREFIX="${HF_TOOLS_SESSION_PREFIX:-hf-}"
+
+do_resume() {
+  local REPO="$1"; shift
+  local base name log ver min
+  # repo_id sanity: catch paste typos (a doubled hyphen silently downloads a
+  # different/nonexistent repo and burns the whole watchdog budget)
+  case "$REPO" in
+    */*) : ;;
+    *) echo "ERROR: repo_id must be <org>/<name>, got: $REPO"; exit 1 ;;
+  esac
+  case "$REPO" in
+    *--*|*..*) echo "ERROR: repo_id contains '--' or '..' (typo?): $REPO"; exit 1 ;;
+  esac
+
+  # version guard: huggingface_hub >= 1.18 restarts partials at 0
+  # (cross-process resume removed in v1.18.0, huggingface/huggingface_hub#4306)
+  ver=$($PYBIN -c "import huggingface_hub;print(huggingface_hub.__version__)" 2>/dev/null || echo 0)
+  min=$(printf '%s\n1.18.0\n' "$ver" | sort -V | head -1)
+  if [ "$min" = "1.18.0" ]; then
+    echo "ERROR: $HF_BIN has huggingface_hub $ver (>=1.18 breaks resume)."
+    echo "Pin it:  $(dirname "$PYBIN")/pip install 'huggingface_hub[cli]==1.17.0'"
+    echo "Or set HF_TOOLS_CLIENT in ~/.config/hf-tools/hf-tools.conf"
+    exit 1
+  fi
+
+  base=${REPO##*/}
+  name="$PREFIX$(printf '%s' "$base" | tr -c 'A-Za-z0-9._-' '-')"
+  log="$LOG_DIR/$name.log"
+  mkdir -p "$LOG_DIR"
+
+  if tmux has-session -t "$name" 2>/dev/null || pgrep -f "hf download $REPO( |\$)" >/dev/null 2>&1; then
+    echo "'$REPO' is already downloading (session: $name, or a manual run)."
+    echo "monitor: $(basename "$SELF_DIR")/hf-status or $log"
+    exit 0
+  fi
+
+  # The CLI can exit 0 while leaving an .incomplete blob behind (see upstream
+  # issue #4223), so a successful download only counts when hf-verify agrees.
+  envs="export HF_HUB_DISABLE_UPDATE_CHECK=1 HF_HUB_DOWNLOAD_TIMEOUT=60 HF_HUB_DISABLE_PROGRESS_BARS=1 HF_HUB_DISABLE_XET=1 HF_HUB_CACHE=$(printf '%q' "$HUB") HF_TOOLS_HUB=$(printf '%q' "$HUB");"
+  cmd="$envs fails=0; until $HF_BIN download $(printf '%q ' "$REPO" "$@") --max-workers $WORKERS && $SELF_DIR/hf-verify $(printf '%q' "$REPO") --quiet; do rc=\$?; fails=\$((fails+1)); if [ \$fails -ge 20 ]; then echo \"[watchdog] giving up after \$fails failures\"; break; fi; echo \"[watchdog] download/verify exit=\$rc fail=\$fails \$(date)\"; sleep 15; done 2>&1 | tee -a $log"
+  tmux new -d -s "$name" "$cmd"
+
+  echo "started: tmux session $name, log $log"
+  echo "monitor: $SELF_DIR/hf-status"
+}
+
+if [ $# -lt 1 ]; then
+  echo "no repo_id given - pick an incomplete download to resume:"
+  repos=()
+  for d in "$HUB"/*--*/blobs; do
+    if [ ! -d "$d" ]; then continue; fi
+    shopt -s nullglob
+    files=("$d"/*.incomplete)
+    shopt -u nullglob
+    if [ "${#files[@]}" -eq 0 ]; then continue; fi
+    base="${d%/*}"
+    base="${base##*/}"
+    rb="${base#models--}"
+    rb="${rb#datasets--}"
+    repo="${rb%%--*}/${rb#*--}"
+    repos+=("$repo")
+  done
+  if [ "${#repos[@]}" -eq 0 ]; then
+    echo "no incomplete downloads found"
+    exit 0
+  fi
+  echo "incomplete downloads:"
+  for i in "${!repos[@]}"; do
+    repo="${repos[$i]}"
+    bdir="$HUB/models--${repo//\//--}/blobs"
+    shopt -s nullglob
+    files=("$bdir"/*.incomplete)
+    shopt -u nullglob
+    n=${#files[@]}
+    size=0
+    for f in "${files[@]}"; do
+      size=$((size + $(stat -c %s "$f")))
+    done
+    newest=0
+    for f in "${files[@]}"; do
+      m=$(stat -c %Y "$f")
+      if [ "$m" -gt "$newest" ]; then newest="$m"; fi
+    done
+    idle=$(( ($(date +%s) - newest) / 86400 ))
+    gs=$(awk -v b="$size" 'BEGIN { printf "%.1fG", b / 1e9 }')
+    echo "  $((i + 1))) ${repo}  ${n} partials  ${gs}  idle ${idle}d"
+  done
+  max=${#repos[@]}
+  sel=""
+  while true; do
+    read -r -p "select [1-${max}] to resume: " sel || sel=""
+    if [ -z "$sel" ] || [ "$sel" = "q" ] || [ "$sel" = "Q" ] || [ "$sel" = "quit" ] || [ "$sel" = "exit" ]; then
+      echo ""
+      echo "aborted"
+      exit 0
+    fi
+    if ! [[ "$sel" =~ ^[0-9]+$ ]]; then
+      echo "invalid selection: ${sel} - enter a number between 1 and ${max}"
+      continue
+    fi
+    idx=$((10#$sel - 1))
+    if [ "$idx" -lt 0 ] || [ "$idx" -ge "$max" ]; then
+      echo "invalid selection: ${sel} - enter a number between 1 and ${max}"
+      continue
+    fi
+    break
+  done
+  repo="${repos[$idx]}"
+  echo "selected: ${repo}"
+  ans=""
+  read -r -p "resume ${repo}? [y/N] " ans || ans=""
+  ans_l="${ans,,}"
+  if [ "$ans_l" = "y" ] || [ "$ans_l" = "yes" ]; then
+    do_resume "$repo"
+  else
+    echo "aborted"
+  fi
+  exit 0
+fi
+
+if [ "$1" = "--list" ]; then
+  tmux ls 2>/dev/null | grep -E "^$PREFIX" || echo "no download sessions running"
+  exit 0
+fi
+
+do_resume "$@"

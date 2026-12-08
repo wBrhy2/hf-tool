@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+"""hf-clear - delete OLD pending partial downloads (repos with no live hf download).
+
+  hf-clear                 list stale partials grouped by repo, numbered, confirm, delete
+  hf-clear <repo_id> ...   limit to specific repos (still skips live ones)
+  hf-clear --yes           skip the selection prompt, delete all in scope
+
+Never touches completed blobs. Never touches repos with a download running
+(that is hf-cancel's job).
+"""
+import glob
+import os
+import re
+import subprocess
+import sys
+import time
+
+CFG = os.environ.get("HF_TOOLS_CONFIG", os.path.expanduser("~/.config/hf-tools/hf-tools.conf"))
+if os.path.exists(CFG):
+    for _line in open(CFG):
+        _line = _line.strip()
+        if _line and not _line.startswith("#") and "=" in _line:
+            _k, _v = _line.split("=", 1)
+            os.environ.setdefault(_k.strip(), _v.strip())
+HUB = os.environ.get("HF_TOOLS_HUB") or os.environ.get("HF_HUB_CACHE") or \
+    os.path.join(os.environ.get("HF_HOME", os.path.expanduser("~/.cache/huggingface")), "hub")
+
+args = [a for a in sys.argv[1:] if a not in ("--yes", "-y")]
+assume_yes = "--yes" in sys.argv or "-y" in sys.argv
+
+try:
+    out = subprocess.run(["pgrep", "-af", "hf[ ]download"], capture_output=True, text=True).stdout
+except OSError:
+    out = ""
+live = set(re.findall(r"hf[ ]download (\S+)", out))
+
+rows = []
+for blobs in sorted(glob.glob(os.path.join(HUB, "*--*", "blobs"))):
+    incs = glob.glob(os.path.join(blobs, "*.incomplete"))
+    if not incs:
+        continue
+    repo = (os.path.basename(os.path.dirname(blobs))
+            .replace("models--", "").replace("datasets--", "").replace("--", "/", 1))
+    if args and repo not in args:
+        continue
+    if repo in live:
+        print(f"skip (download live): {repo}")
+        continue
+    size = sum(os.path.getsize(f) for f in incs)
+    newest = max(os.path.getmtime(f) for f in incs)
+    rows.append((repo, blobs, len(incs), size, (time.time() - newest) / 86400))
+
+if not rows:
+    print("no stale pending partials to clear")
+    sys.exit(0)
+
+total_n = sum(r[2] for r in rows)
+total_b = sum(r[3] for r in rows)
+print("stale partials (completed blobs are never touched):")
+for i, (repo, _, n, size, idle) in enumerate(rows, 1):
+    print(f"  {i}) {repo:<62} {n:>3} partials  {size/1e9:6.1f}G  idle {idle:.0f}d")
+print(f"total: {total_n} partials, {total_b/1e9:.1f}G")
+
+if assume_yes:
+    targets = rows
+else:
+    max_i = len(rows)
+    while True:
+        try:
+            sel = input(f"select partials to clear [1-{max_i}]: ").strip()
+        except EOFError:
+            print("aborted")
+            sys.exit(0)
+        if sel.lower() in ("", "q", "quit", "exit"):
+            print("aborted")
+            sys.exit(0)
+        if sel.isdigit():
+            idx = int(sel) - 1
+            if 0 <= idx < max_i:
+                break
+        print(f"invalid selection - enter a number between 1 and {max_i}")
+    repo, blobs, n, size, idle = rows[idx]
+    if input(f"delete partials for {repo}? [y/N] ").strip().lower() not in ("y", "yes"):
+        print("aborted")
+        sys.exit(0)
+    freed = 0
+    for f in glob.glob(os.path.join(blobs, "*.incomplete")):
+        freed += os.path.getsize(f)
+        os.remove(f)
+    print(f"cleared {repo}")
+    print(f"freed {freed/1e9:.1f}G")
+    sys.exit(0)
+
+for repo, blobs, n, size, _ in targets:
+    for f in glob.glob(os.path.join(blobs, "*.incomplete")):
+        os.remove(f)
+    print(f"cleared {repo}")
+print(f"freed {total_b/1e9:.1f}G")

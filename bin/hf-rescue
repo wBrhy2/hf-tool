@@ -1,0 +1,151 @@
+#!/usr/bin/env bash
+# hf-rescue - make hub>=1.18 nonce partials (<sha>.<nonce8>.incomplete) resumable by a hub-1.17 client:
+# per blob, keep the largest contiguous partial at the stable <sha>.incomplete name, delete the rest.
+# Groups containing sparse (hole-y, e.g. xet-written) partials are left untouched.
+# usage: hf-rescue [HUB] [dry|run]
+#        hf-rescue            interactive: list partial groups, pick one, rescue it
+set -euo pipefail
+
+CFG="${HF_TOOLS_CONFIG:-$HOME/.config/hf-tools/hf-tools.conf}"
+if [ -f "$CFG" ]; then . "$CFG"; fi
+HUB="${HF_TOOLS_HUB:-${HF_HUB_CACHE:-$HOME/.cache/huggingface/hub}}"
+MODE="dry"
+if [ $# -ge 1 ]; then HUB="$1"; fi
+if [ $# -ge 2 ]; then MODE="$2"; fi
+if [ "$MODE" != "run" ] && [ "$MODE" != "dry" ]; then echo "mode must be dry or run"; exit 2; fi
+TARGET=""
+
+run_rescue() {
+  if [ "$MODE" != "run" ] && [ "$MODE" != "dry" ]; then echo "mode must be dry or run"; exit 2; fi
+  if [ "$MODE" = "run" ] && pgrep -f 'hf[ ]download|huggingface-cli' >/dev/null 2>&1; then
+    echo "ERROR: an hf download is still running on this host - stop it first"; exit 1
+  fi
+  keep_total=0; del_total=0; groups=0
+  while IFS= read -r -d '' dir; do
+    d2="${dir%/*}"; d2="${d2##*/}"
+    rb="${d2#models--}"; rb="${rb#datasets--}"
+    repo="${rb%%--*}/${rb#*--}"
+    if [ -n "$TARGET" ] && [ "$repo" != "$TARGET" ]; then continue; fi
+    declare -A FILES=() BEST=() BSIZE=() SKIP=()
+    while IFS= read -r -d '' f; do
+      base=${f##*/}; sha=${base%%.*}; rest=${base#*.}; nonce=${rest%%.*}
+      if ! [[ "$nonce" =~ ^[0-9a-f]{8}$ ]]; then continue; fi   # ignore stable-named partials
+      size=$(stat -c %s "$f"); blocks=$(stat -c %b "$f")
+      if [ "$size" -gt 16777216 ] && [ $(( size - blocks * 512 )) -gt 16777216 ]; then
+        echo "SKIPSPARSE $f size=$size allocated=$(( blocks * 512 ))"
+        SKIP[$sha]=1
+        continue
+      fi
+      FILES[$sha]+="$f"$'\n'
+      if [ -z "${BSIZE[$sha]:-}" ] || [ "$size" -gt "${BSIZE[$sha]}" ]; then
+        BEST[$sha]="$f"; BSIZE[$sha]="$size"
+      fi
+    done < <(find "$dir" -maxdepth 1 -name '*.incomplete' -print0)
+
+    for sha in "${!BEST[@]}"; do
+      if [ -n "${SKIP[$sha]:-}" ]; then
+        echo "WARN group $sha has sparse partials, leaving all its files as-is"
+        continue
+      fi
+      target="$dir/$sha.incomplete"; best=${BEST[$sha]}; bsize=${BSIZE[$sha]}
+      groups=$((groups+1))
+      if [ -e "$target" ]; then
+        tsize=$(stat -c %s "$target")
+        if [ "$bsize" -gt "$tsize" ]; then
+          echo "SWAP $target stable=$tsize -> nonce=$bsize"
+          keep_total=$((keep_total + bsize)); del_total=$((del_total + tsize))
+          if [ "$MODE" = "run" ]; then rm -f -- "$target"; mv -- "$best" "$target"; fi
+        else
+          echo "KEEP stable $target ($tsize >= nonce $bsize)"
+          keep_total=$((keep_total + tsize))
+        fi
+      else
+        echo "RENAME $best -> $target ($bsize)"
+        keep_total=$((keep_total + bsize))
+        if [ "$MODE" = "run" ]; then mv -- "$best" "$target"; fi
+      fi
+      while IFS= read -r dup; do
+        if [ -z "$dup" ] || [ "$dup" = "$best" ]; then continue; fi
+        s=$(stat -c %s "$dup" 2>/dev/null || echo 0)
+        del_total=$((del_total + s))
+        echo "DEL  $s $dup"
+        if [ "$MODE" = "run" ]; then rm -f -- "$dup"; fi
+      done <<< "${FILES[$sha]}"
+    done
+    unset FILES BEST BSIZE SKIP
+  done < <(find "$HUB" -type d -name blobs -path '*--*/blobs' -print0)
+  echo "=== mode=$MODE groups=$groups keep_bytes=$keep_total delete_bytes=$del_total"
+}
+
+if [ $# -lt 1 ]; then
+  echo "no repo given - pick a partial group to rescue:"
+  repos=()
+  for d in "$HUB"/*--*/blobs; do
+    if [ ! -d "$d" ]; then continue; fi
+    shopt -s nullglob
+    files=("$d"/*.incomplete)
+    shopt -u nullglob
+    found=0
+    for f in "${files[@]}"; do
+      b="${f##*/}"; s="${b%%.*}"; r="${b#*.}"; n="${r%%.*}"
+      if [[ "$n" =~ ^[0-9a-f]{8}$ ]]; then found=1; break; fi
+    done
+    if [ "$found" != 1 ]; then continue; fi
+    d2="${d%/*}"; d2="${d2##*/}"
+    rb="${d2#models--}"; rb="${rb#datasets--}"
+    repo="${rb%%--*}/${rb#*--}"
+    repos+=("$repo")
+  done
+  if [ "${#repos[@]}" -eq 0 ]; then
+    echo "no nonce partials to rescue"
+    exit 0
+  fi
+  echo "nonce partials found (need rescue):"
+  for i in "${!repos[@]}"; do
+    repo="${repos[$i]}"
+    bdir="$HUB/models--${repo//\//--}/blobs"
+    shopt -s nullglob
+    files=("$bdir"/*.incomplete)
+    shopt -u nullglob
+    n=0
+    for f in "${files[@]}"; do
+      b="${f##*/}"; s="${b%%.*}"; r="${b#*.}"; nn="${r%%.*}"
+      if [[ "$nn" =~ ^[0-9a-f]{8}$ ]]; then n=$((n+1)); fi
+    done
+    echo "  $((i + 1))) ${repo}  ${n} nonce partial(s)"
+  done
+  max=${#repos[@]}
+  sel=""
+  while true; do
+    read -r -p "select [1-${max}] to rescue: " sel || sel=""
+    if [ -z "$sel" ] || [ "$sel" = "q" ] || [ "$sel" = "Q" ] || [ "$sel" = "quit" ] || [ "$sel" = "exit" ]; then
+      echo ""
+      echo "aborted"
+      exit 0
+    fi
+    if ! [[ "$sel" =~ ^[0-9]+$ ]]; then
+      echo "invalid selection: ${sel} - enter a number between 1 and ${max}"
+      continue
+    fi
+    idx=$((10#$sel - 1))
+    if [ "$idx" -lt 0 ] || [ "$idx" -ge "$max" ]; then
+      echo "invalid selection: ${sel} - enter a number between 1 and ${max}"
+      continue
+    fi
+    break
+  done
+  repo="${repos[$idx]}"
+  echo "selected: ${repo}"
+  ans=""
+  read -r -p "rescue ${repo}? [y/N] " ans || ans=""
+  ans_l="${ans,,}"
+  if [ "$ans_l" = "y" ] || [ "$ans_l" = "yes" ]; then
+    TARGET="$repo"
+    run_rescue
+  else
+    echo "aborted"
+  fi
+  exit 0
+fi
+
+run_rescue

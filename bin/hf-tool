@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# hf-tool - dispatcher for the hf-resume-tools toolset.
+#
+#   hf-tool --resume <repo_id> [extra hf download args]   interactive picker or direct resume
+#   hf-tool --clear <repo_id>... [--yes]                   interactive clear or delete-in-scope
+#   hf-tool --status                                       download status
+#   hf-tool --stop                                         interactive stop or suspend
+#   hf-tool --cancel                                       interactive cancel or stop+delete
+#   hf-tool --verify <repo_id>                             verify a download completed
+#   hf-tool --rescue [hub] [dry|run]                      interactive rescue or repair run
+#
+# Subcommands forward to the matching bin/hf-* tool.
+set -euo pipefail
+
+SELF_DIR=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
+
+if [ $# -lt 1 ]; then
+  echo "usage: hf-tool --<command> [args]"
+  echo "commands:"
+  echo "  --resume <repo_id> [extra hf download args]   interactive picker or direct resume"
+  echo "  --clear <repo_id>... [--yes]                   interactive clear or delete-in-scope"
+  echo "  --status                                       download status"
+  echo "  --stop                                         interactive stop or suspend"
+  echo "  --cancel                                       interactive cancel or stop+delete"
+  echo "  --verify <repo_id>                             verify a download completed"
+  echo "  --rescue [hub] [dry|run]                      interactive rescue or repair run"
+  exit 1
+fi
+
+cmd="$1"
+shift
+
+case "$cmd" in
+  --resume)
+    exec "$SELF_DIR/hf-resume" "$@"
+    ;;
+  --clear)
+    exec "$SELF_DIR/hf-clear" "$@"
+    ;;
+  --status)
+    exec "$SELF_DIR/hf-status" "$@"
+    ;;
+  --stop)
+    exec "$SELF_DIR/hf-stop" "$@"
+    ;;
+  --cancel)
+    exec "$SELF_DIR/hf-cancel" "$@"
+    ;;
+  --verify)
+    exec "$SELF_DIR/hf-verify" "$@"
+    ;;
+  --rescue)
+    exec "$SELF_DIR/hf-rescue" "$@"
+    ;;
+  -h|--help|help)
+    echo "usage: hf-tool --<command> [args]"
+    echo "  --resume <repo_id> [extra hf download args]   interactive picker or direct resume"
+    echo "  --clear <repo_id>... [--yes]                   interactive clear or delete-in-scope"
+    echo "  --status                                       download status"
+    echo "  --stop                                         interactive stop or suspend"
+    echo "  --cancel                                       interactive cancel or stop+delete"
+    echo "  --verify <repo_id>                             verify a download completed"
+    echo "  --rescue [hub] [dry|run]                      interactive rescue or repair run"
+    exit 0
+    ;;
+  *)
+    echo "ERROR: unknown command: $cmd" >&2
+    echo "usage: hf-tool --<command> [args]" >&2
+    exit 1
+    ;;
+esac

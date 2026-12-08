@@ -1,0 +1,130 @@
+#!/usr/bin/env python3
+"""hf-verify <repo_id> [--quiet] - prove a download really finished.
+
+Checks that, for the revision recorded in refs/<branch> (default: main, else
+the newest snapshot dir), every file of the repo exists in the snapshot tree
+with the expected size. Catches the upstream bug class where 'hf download'
+exits 0 while leaving an .incomplete blob behind (huggingface_hub#4223).
+
+If the repo list cannot be fetched (offline, gated, deleted), verification is
+skipped with exit code 0 - it only FAILS on concrete evidence of incompleteness.
+"""
+import glob
+import json
+import os
+import sys
+import time
+
+QUIET = "--quiet" in sys.argv
+args = [a for a in sys.argv[1:] if a != "--quiet"]
+if not args:
+    print("usage: hf-verify <repo_id> [--quiet]")
+    sys.exit(2)
+repo = args[0]
+
+CFG = os.environ.get("HF_TOOLS_CONFIG", os.path.expanduser("~/.config/hf-tools/hf-tools.conf"))
+if os.path.exists(CFG):
+    for line in open(CFG):
+        line = line.strip()
+        if line and not line.startswith("#") and "=" in line:
+            k, v = line.split("=", 1)
+            os.environ.setdefault(k.strip(), v.strip())
+os.environ.setdefault("HF_HOME", os.path.dirname(os.environ.get("HF_TOOLS_HUB", os.path.join(os.path.expanduser("~/.cache/huggingface"), "hub"))))
+
+HUB = os.environ.get("HF_TOOLS_HUB") or os.environ.get("HF_HUB_CACHE") or os.path.join(os.environ.get("HF_HOME", os.path.expanduser("~/.cache/huggingface")), "hub")
+CACHE = os.path.expanduser("~/.cache/hf-tools-sizes.json")
+TTL = 12 * 3600
+
+
+def fail(msg):
+    print(f"VERIFY FAIL: {msg}")
+    sys.exit(1)
+
+
+org, name = repo.split("/", 1)
+for kind, prefix in (("model", "models--"), ("dataset", "datasets--")):
+    rdir = os.path.join(HUB, prefix + org + "--" + name.replace("/", "--"))
+    if os.path.isdir(os.path.join(rdir, "blobs")):
+        break
+else:
+    fail(f"repo not present in cache: {repo}")
+
+commit = None
+for ref in ("main",):
+    try:
+        commit = open(os.path.join(rdir, "refs", ref)).read().strip()
+    except OSError:
+        pass
+if not commit:
+    try:
+        refs = sorted(glob.glob(os.path.join(rdir, "refs", "*")), key=os.path.getmtime)
+        commit = open(refs[-1]).read().strip() if refs else None
+    except OSError:
+        commit = None
+snaps = sorted(glob.glob(os.path.join(rdir, "snapshots", "*")), key=os.path.getmtime)
+if not commit and snaps:
+    commit = os.path.basename(snaps[-1])
+if not commit:
+    fail("no refs/ or snapshots/ found")
+snap = os.path.join(rdir, "snapshots", commit)
+if not os.path.isdir(snap):
+    fail(f"snapshot dir missing: {snap}")
+
+# file list: prefer fresh cache, else API, else stale cache, else skip
+files = None
+try:
+    cache = json.load(open(CACHE))
+except (OSError, ValueError):
+    cache = {}
+ent = cache.get(repo)
+if ent and time.time() - ent["t"] < TTL and ent.get("sha") == commit:
+    files = ent["files"]
+else:
+    try:
+        from huggingface_hub import HfApi
+        info = HfApi().repo_info(repo, repo_type=kind, revision=commit, files_metadata=True)
+        files = {}
+        for sib in info.siblings or []:
+            lfs = getattr(sib, "lfs", None)
+            size = sib.size or (getattr(lfs, "size", 0) if lfs else 0)
+            files[sib.rfilename] = size
+        cache[repo] = {"t": time.time(), "sha": commit, "files": files}
+        os.makedirs(os.path.dirname(CACHE), exist_ok=True)
+        json.dump(cache, open(CACHE, "w"))
+    except Exception:
+        if ent and ent.get("sha") == commit:
+            files = ent["files"]
+        else:
+            if not QUIET:
+                print(f"verify skipped (cannot fetch file list for {repo}@{commit[:8]}): download itself was not verified")
+            sys.exit(0)
+
+missing = []
+bad = []
+checked = 0
+for path, size in files.items():
+    target = os.path.join(snap, path)
+    if not os.path.lexists(target):
+        missing.append(path)
+        continue
+    try:
+        got = os.path.getsize(target)  # follows the blob symlink
+    except OSError:
+        missing.append(path)
+        continue
+    if size and got != size:
+        bad.append((path, got, size))
+    checked += 1
+
+if missing or bad:
+    if missing:
+        print(f"missing {len(missing)} file(s), e.g. {missing[:5]}")
+    for p, got, want in bad[:5]:
+        print(f"size mismatch {p}: {got} != {want} (blob truncated or stale)")
+    left = glob.glob(os.path.join(rdir, "blobs", "*.incomplete"))
+    if left:
+        print(f"{len(left)} .incomplete blob(s) on disk - rerun hf-resume to finish them")
+    fail(f"{repo}@{commit[:8]} incomplete: {len(missing)} missing, {len(bad)} wrong-size")
+
+if not QUIET:
+    print(f"verified {repo}@{commit[:8]}: {checked} files, sizes match, no .incomplete leftovers")

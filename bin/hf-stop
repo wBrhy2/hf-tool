@@ -1,0 +1,114 @@
+#!/usr/bin/env bash
+# hf-stop - suspend live hf downloads (watchdog tmux sessions + manual runs).
+# Partial files are KEPT; continue later with: hf-resume <repo_id>
+#   hf-tool --stop            interactive: list active downloads, pick one, stop it
+#   hf-tool --stop --all      stop all live downloads
+#   hf-tool --stop <repo_id>  stop a specific download
+set -uo pipefail
+
+CFG="${HF_TOOLS_CONFIG:-$HOME/.config/hf-tools/hf-tools.conf}"
+if [ -f "$CFG" ]; then . "$CFG"; fi
+HUB="${HF_TOOLS_HUB:-${HF_HUB_CACHE:-$HOME/.cache/huggingface/hub}}"
+PYBIN="${HF_TOOLS_PYTHON:-$(dirname "$(command -v hf 2>/dev/null || echo /root/hf-env/bin/hf)")/python}"
+PREFIX="${HF_TOOLS_SESSION_PREFIX:-hf-}"
+
+stop_one() {
+  local repo="$1"
+  local base="${repo##*/}"
+  local sess="$PREFIX$(printf '%s' "$base" | tr -c 'A-Za-z0-9._-' '-')"
+  if tmux has-session -t "$sess" 2>/dev/null; then
+    tmux kill-session -t "$sess"
+    echo "stopped session: $sess"
+  fi
+  pkill -f "hf download ${repo}" 2>/dev/null
+  sleep 1
+  pkill -9 -f "hf download ${repo}" 2>/dev/null
+  echo "stopped download: ${repo}"
+}
+
+ALL=0
+if [ "${1:-}" = "--all" ]; then ALL=1; fi
+
+if [ "$ALL" != 1 ]; then
+  if [ "$#" -ge 1 ]; then
+    stop_one "$1"
+    exit 0
+  fi
+  echo "no repo given - pick an active download to stop:"
+  repos=()
+  while read -r r; do repos+=("$r"); done < <(pgrep -af 'hf[ ]download' 2>/dev/null | sed -n 's|.*hf[ ]download \([^ ]*\).*|\1|p' | sort -u)
+  if [ "${#repos[@]}" -eq 0 ]; then
+    echo "no live hf downloads"
+    exit 0
+  fi
+  echo "active downloads:"
+  for i in "${!repos[@]}"; do
+    echo "  $((i + 1))) ${repos[$i]}"
+  done
+  max=${#repos[@]}
+  sel=""
+  while true; do
+    read -r -p "select [1-${max}] to stop: " sel || sel=""
+    if [ -z "$sel" ] || [ "$sel" = "q" ] || [ "$sel" = "Q" ] || [ "$sel" = "quit" ] || [ "$sel" = "exit" ]; then
+      echo ""
+      echo "aborted"
+      exit 0
+    fi
+    if ! [[ "$sel" =~ ^[0-9]+$ ]]; then
+      echo "invalid selection: ${sel} - enter a number between 1 and ${max}"
+      continue
+    fi
+    idx=$((10#$sel - 1))
+    if [ "$idx" -lt 0 ] || [ "$idx" -ge "$max" ]; then
+      echo "invalid selection: ${sel} - enter a number between 1 and ${max}"
+      continue
+    fi
+    break
+  done
+  repo="${repos[$idx]}"
+  echo "selected: ${repo}"
+  ans=""
+  read -r -p "stop ${repo}? [y/N] " ans || ans=""
+  ans_l="${ans,,}"
+  if [ "$ans_l" = "y" ] || [ "$ans_l" = "yes" ]; then
+    stop_one "$repo"
+  else
+    echo "aborted"
+  fi
+  exit 0
+fi
+
+killed=0
+while IFS= read -r s; do
+  s=${s%%:*}
+  case "$s" in
+    "$PREFIX"*) if tmux has-session -t "$s" 2>/dev/null; then tmux kill-session -t "$s"; echo "stopped session: $s"; killed=1; fi ;;
+  esac
+done < <(tmux ls 2>/dev/null)
+if pgrep -f 'hf[ ]download' >/dev/null 2>&1; then
+  pkill -f 'hf[ ]download'; killed=1
+  sleep 1
+  pgrep -f 'hf[ ]download' >/dev/null 2>&1 && pkill -9 -f 'hf[ ]download'
+fi
+
+if [ "$killed" = 0 ]; then
+  echo "no live hf downloads"
+  exit 0
+fi
+
+echo
+echo "partials kept - resume any of these later with: hf-resume <repo_id>"
+"$PYBIN" - "$HUB" <<'PY'
+import glob, os, sys
+hub = sys.argv[1]
+tot = n_all = 0
+for blobs in sorted(glob.glob(os.path.join(hub, "*--*", "blobs"))):
+    incs = glob.glob(os.path.join(blobs, "*.incomplete"))
+    if not incs:
+        continue
+    size = sum(os.path.getsize(f) for f in incs)
+    tot += size; n_all += len(incs)
+    repo = os.path.basename(os.path.dirname(blobs)).replace("models--", "").replace("datasets--", "").replace("--", "/", 1)
+    print(f"  {repo}: {len(incs)} partial(s), {size/1e9:.1f}G")
+print(f"  total: {n_all} partials, {tot/1e9:.1f}G resumable")
+PY

@@ -1,0 +1,225 @@
+#!/usr/bin/env python3
+"""hf-status [HUB_DIR] - plain-text progress for resumable hf downloads.
+
+Per partial blob: size, expected size + percent (LFS sha256 joined via Hub API),
+delta since previous run, active/idle. Per repo: monotonic progress (completed
+blobs + in-flight partials) vs expected total, download rate and ETA measured
+between hf-status invocations. The expected total honours the live command's
+--include/--exclude patterns. Totals cached 12h, degrade to '?' offline.
+Read-only: never touches the cache.
+"""
+import fnmatch
+import glob
+import json
+import os
+import sys
+import time
+
+CFG = os.environ.get("HF_TOOLS_CONFIG", os.path.expanduser("~/.config/hf-tools/hf-tools.conf"))
+if os.path.exists(CFG):
+    for _line in open(CFG):
+        _line = _line.strip()
+        if _line and not _line.startswith("#") and "=" in _line:
+            _k, _v = _line.split("=", 1)
+            os.environ.setdefault(_k.strip(), _v.strip())
+
+DEFAULT_HUB = (os.environ.get("HF_TOOLS_HUB") or os.environ.get("HF_HUB_CACHE")
+               or os.path.join(os.environ.get("HF_HOME", os.path.expanduser("~/.cache/huggingface")), "hub"))
+HUB = sys.argv[1] if len(sys.argv) > 1 and not sys.argv[1].startswith("-") else DEFAULT_HUB
+STATE = os.path.expanduser(os.environ.get("HF_TOOLS_LOG_DIR", "~/.local/state/hf-tools"))
+SNAP = os.path.expanduser("~/.cache/hf-status-snap.tsv")
+CACHE = os.path.expanduser("~/.cache/hf-tools-sizes.json")
+TTL = 12 * 3600
+LOGS = sorted(glob.glob(os.path.join(STATE, "hf-*.log")))
+
+
+def fmt_g(b):
+    return f"{b/1e9:.1f}G" if b >= 1e9 else f"{b/1e6:.0f}M"
+
+
+def fmt_eta(seconds):
+    if seconds < 0:
+        return "?"
+    h, m = int(seconds // 3600), int(seconds % 3600 // 60)
+    return f"{h}h{m:02d}m" if h else f"{m}m"
+
+
+def repo_from_dir(dirname):
+    for kind, prefix in (("model", "models--"), ("dataset", "datasets--")):
+        if dirname.startswith(prefix):
+            rest = dirname[len(prefix):]
+            org, _, repo = rest.partition("--")
+            return kind, f"{org}/{repo}"
+    return None, None
+
+
+def live_filters():
+    out = {}
+    for cl in glob.glob("/proc/[0-9]*/cmdline"):
+        try:
+            argv = [a.decode("utf-8", "replace") for a in open(cl, "rb").read().split(b"\0") if a]
+        except OSError:
+            continue
+        if "download" not in argv or not any("hf" in os.path.basename(a) for a in argv[:2]):
+            continue
+        try:
+            i = argv.index("download")
+            repo = argv[i + 1]
+        except (ValueError, IndexError):
+            continue
+        inc = [argv[j + 1] for j, a in enumerate(argv) if a == "--include"]
+        exc = [argv[j + 1] for j, a in enumerate(argv) if a == "--exclude"]
+        out.setdefault(repo, ([], []))
+        out[repo] = (out[repo][0] + inc, out[repo][1] + exc)
+    return out
+
+
+def load_cache():
+    try:
+        return json.load(open(CACHE))
+    except (OSError, ValueError):
+        return {}
+
+
+def repo_files(kind, repo, cache):
+    ent = cache.get(repo)
+    if ent and time.time() - ent["t"] < TTL:
+        return ent["files"], False
+    err = None
+    try:
+        from huggingface_hub import HfApi
+        info = HfApi().repo_info(repo, repo_type=kind, files_metadata=True)
+        files = {}
+        for sib in info.siblings or []:
+            lfs = getattr(sib, "lfs", None)
+            oid = (getattr(lfs, "sha256", None) if lfs else None) or sib.blob_id
+            size = sib.size or (getattr(lfs, "size", 0) if lfs else 0)
+            files[sib.rfilename] = [size, oid]
+        cache[repo] = {"t": time.time(), "files": files}
+        return files, False
+    except Exception as e:
+        err = e
+    if ent:
+        return ent["files"], True
+    return None, str(err)
+
+
+def keep(path, inc, exc):
+    if inc and not any(fnmatch.fnmatch(path, p) for p in inc):
+        return False
+    if exc and any(fnmatch.fnmatch(path, p) for p in exc):
+        return False
+    return True
+
+
+def main():
+    prev, prev_repo, prev_t = {}, {}, time.time()
+    if os.path.exists(SNAP):
+        for line in open(SNAP):
+            parts = line.rstrip("\n").split("\t")
+            if parts[0] == "T":
+                prev_t = float(parts[2])
+            elif parts[0] == "F":
+                prev[parts[1]] = int(parts[2])
+            elif parts[0] == "R":
+                prev_repo[parts[1]] = int(parts[2])
+    now = time.time()
+    dt = max(now - prev_t, 1.0)
+    cache = load_cache()
+    filters = live_filters()
+
+    try:
+        import huggingface_hub
+        hv = huggingface_hub.__version__
+    except ImportError:
+        hv = "?"
+    warn = "  WARNING: >=1.18 cannot resume partials - re-pin!" if hv not in ("?", "1.17.0") else ""
+    print(f"{time.strftime('%Y-%m-%d %H:%M:%S')}  hub={HUB}  client=huggingface_hub {hv}{warn}")
+
+    new_sizes, new_repo = {}, {}
+    inflight = dtotal = 0
+    for blobs in sorted(glob.glob(os.path.join(HUB, "*--*", "blobs"))):
+        repo_dir = os.path.basename(os.path.dirname(blobs))
+        incs = glob.glob(os.path.join(blobs, "*.incomplete"))
+        dones = [f for f in glob.glob(os.path.join(blobs, "*")) if os.path.isfile(f) and not f.endswith(".incomplete")]
+        if not incs:
+            big = sum(1 for f in dones if os.path.getsize(f) > 50_000_000)
+            print(f"  {repo_dir.replace('models--', '').replace('datasets--', '').replace('--', '/', 1)}: done ({big} blobs cached, no partials)")
+            continue
+        kind, repo = repo_from_dir(repo_dir)
+        files, stale = repo_files(kind, repo, cache)
+        inc_, exc_ = filters.get(repo, ([], []))
+        sel = {p: v for p, v in (files or {}).items() if keep(p, inc_, exc_)} if files else {}
+        exp_bytes = sum(v[0] for v in sel.values()) or None
+        oids = {v[1]: v[0] for v in sel.values() if v[1]}
+        done_names = {os.path.basename(f) for f in dones}
+        done_bytes = sum(min(os.path.getsize(f), oids[os.path.basename(f)])
+                         for f in dones if os.path.basename(f) in oids)
+        live_incs = {}
+        for f in incs:
+            sha = os.path.basename(f).split(".")[0]
+            s = os.path.getsize(f)
+            live_incs[sha] = s
+            inflight += s
+            new_sizes[f] = s
+            if sha in oids and sha not in done_names:
+                done_bytes += s
+        new_repo[repo] = done_bytes
+        got = done_bytes
+        big = len([1 for f in dones if os.path.getsize(f) > 50_000_000])
+        header = f"  {repo}: {big} blobs cached, {len(incs)} partial"
+        if exp_bytes:
+            tag = " (filtered)" if inc_ or exc_ else ""
+            st = " [stale sizes]" if stale else ""
+            header += f"   expected{tag}: {fmt_g(exp_bytes)}{st}"
+        print(header)
+        for f in sorted(incs, key=os.path.getmtime, reverse=True):
+            sha = os.path.basename(f).split(".")[0]
+            s = live_incs[sha]
+            exp = next((v[0] for v in sel.values() if v[1] == sha), None)
+            d = f"{(s - prev[f]) / 1e6:+.0f}M" if f in prev else "new"
+            age = int(now - os.path.getmtime(f))
+            live = "active" if age < 60 else f"idle {age // 60}m"
+            extra = f"/{fmt_g(exp)} {100.0 * s / exp:.0f}%" if exp else "/?"
+            print(f"    {sha[:8]}  {fmt_g(s):>8} {extra:>13}  {d:>8}  {live}")
+        if exp_bytes:
+            pct = 100.0 * min(got, exp_bytes) / exp_bytes
+            line = f"    progress: {fmt_g(got)} / {fmt_g(exp_bytes)} ({pct:.1f}%)"
+            if pct >= 100.0:
+                line += "  COMPLETE - stale partials safe to hf-clear"
+            elif repo in prev_repo and got > prev_repo[repo]:
+                rate = (got - prev_repo[repo]) / dt
+                eta = (exp_bytes - got) / rate if rate > 0 else -1
+                line += f"   ~{fmt_g(rate * 3600)}/h, ETA {fmt_eta(eta)}"
+            elif repo not in prev_repo:
+                line += "   ETA: measuring (rerun in a few minutes)"
+            print(line)
+
+    delta = sum(v - prev[f] for f, v in new_sizes.items() if f in prev)
+    print(f"  in-flight partials (excludes completed blobs): {fmt_g(inflight)}, {delta / 1e6:+.0f}M since last run")
+    wd = errs = 0
+    for lg in LOGS:
+        try:
+            for line in open(lg):
+                wd += "watchdog" in line
+                errs += "Error while downloading" in line
+        except OSError:
+            pass
+    print(f"  logs: watchdog restarts={wd}, resumed-after-timeout={errs}")
+
+    tmp = SNAP + ".new"
+    with open(tmp, "w") as fh:
+        fh.write(f"T\t-\t{now}\n")
+        for f, s in new_sizes.items():
+            fh.write(f"F\t{f}\t{s}\n")
+        for r, g in new_repo.items():
+            fh.write(f"R\t{r}\t{g}\n")
+    os.replace(tmp, SNAP)
+    try:
+        os.makedirs(os.path.dirname(CACHE), exist_ok=True)
+        json.dump(cache, open(CACHE, "w"))
+    except OSError:
+        pass
+
+
+main()
