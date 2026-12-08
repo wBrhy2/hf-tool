@@ -1,7 +1,7 @@
 # Resumable Hugging Face model downloads
 
 `huggingface_hub` version 1.18.0 removed cross-process resume. The tools wrap a
-pinned 1.17-series client. The pin restores resume. The tools add supervision.
+pinned 1.17-series client. The pin restores resume. The tools add supervision, and a client interactive interface so you don't have to hunt for file paths or type in long repo names.
 
 ## What the tools do
 
