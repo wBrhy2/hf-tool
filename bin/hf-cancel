@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# hf-cancel - stop ALL live hf downloads and delete THEIR partials.
+# hf-tool --cancel - stop ALL live hf downloads and delete THEIR partials.
 # Completed blobs are kept. Idle partials of repos that were NOT live survive
-# (use hf-clear for those, or hf-cancel --all to remove everything pending).
+# (use hf-tool --clear for those, or hf-tool --cancel --all to remove everything pending).
 #   hf-tool --cancel            interactive: list active downloads, pick one, cancel it
 #   hf-tool --cancel --all      cancel all live downloads + sweep every pending partial
 #   hf-tool --cancel <repo_id>  cancel a specific download

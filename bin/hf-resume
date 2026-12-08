@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# hf-resume <repo_id> [extra args forwarded to 'hf download']
+# hf-tool --resume <repo_id> [extra args forwarded to 'hf download']
 # Resumable model download in a per-repo tmux watchdog using a huggingface_hub
 # < 1.18 client (the last series that resumes partial downloads across runs).
 #
-#   hf-resume --list   show running download sessions
-#   hf-resume         show incomplete downloads, pick one, resume it
-#   hf-resume <repo_id> [extra hf download args]   start/continue a download directly
+#   hf-tool --resume --list   show running download sessions
+#   hf-tool --resume          show incomplete downloads, pick one, resume it
+#   hf-tool --resume <repo_id> [extra hf download args]   start/continue a download directly
 #
 # Config: ~/.config/hf-tools/hf-tools.conf (see hf-tools.conf.example) or
 # HF_TOOLS_* environment variables.
@@ -52,7 +52,7 @@ do_resume() {
 
   if tmux has-session -t "$name" 2>/dev/null || pgrep -f "hf download $REPO( |\$)" >/dev/null 2>&1; then
     echo "'$REPO' is already downloading (session: $name, or a manual run)."
-    echo "monitor: $(basename "$SELF_DIR")/hf-status or $log"
+    echo "monitor: hf-tool --status or $log"
     exit 0
   fi
 
@@ -63,7 +63,7 @@ do_resume() {
   tmux new -d -s "$name" "$cmd"
 
   echo "started: tmux session $name, log $log"
-  echo "monitor: $SELF_DIR/hf-status"
+  echo "monitor: hf-tool --status"
 }
 
 if [ $# -lt 1 ]; then

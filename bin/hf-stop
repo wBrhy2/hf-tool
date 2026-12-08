@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# hf-stop - suspend live hf downloads (watchdog tmux sessions + manual runs).
-# Partial files are KEPT; continue later with: hf-resume <repo_id>
+# hf-tool --stop - suspend live hf downloads (watchdog tmux sessions + manual runs).
+# Partial files are KEPT; continue later with: hf-tool --resume <repo_id>
 #   hf-tool --stop            interactive: list active downloads, pick one, stop it
 #   hf-tool --stop --all      stop all live downloads
 #   hf-tool --stop <repo_id>  stop a specific download
@@ -97,7 +97,7 @@ if [ "$killed" = 0 ]; then
 fi
 
 echo
-echo "partials kept - resume any of these later with: hf-resume <repo_id>"
+echo "partials kept - resume any of these later with: hf-tool --resume <repo_id>"
 "$PYBIN" - "$HUB" <<'PY'
 import glob, os, sys
 hub = sys.argv[1]

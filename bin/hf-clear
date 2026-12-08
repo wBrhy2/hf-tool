@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""hf-clear - delete OLD pending partial downloads (repos with no live hf download).
+"""hf-tool --clear - delete OLD pending partial downloads (repos with no live hf download).
 
-  hf-clear                 list stale partials grouped by repo, numbered, confirm, delete
-  hf-clear <repo_id> ...   limit to specific repos (still skips live ones)
-  hf-clear --yes           skip the selection prompt, delete all in scope
+  hf-tool --clear                 list stale partials grouped by repo, numbered, confirm, delete
+  hf-tool --clear <repo_id> ...   limit to specific repos (still skips live ones)
+  hf-tool --clear --yes           skip the selection prompt, delete all in scope
 
 Never touches completed blobs. Never touches repos with a download running
-(that is hf-cancel's job).
+(that is hf-tool --cancel's job).
 """
 import glob
 import os

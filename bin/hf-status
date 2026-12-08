@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""hf-status [HUB_DIR] - plain-text progress for resumable hf downloads.
+"""hf-tool --status [HUB_DIR] - plain-text progress for resumable hf downloads.
 
 Per partial blob: size, expected size + percent (LFS sha256 joined via Hub API),
 delta since previous run, active/idle. Per repo: monotonic progress (completed
 blobs + in-flight partials) vs expected total, download rate and ETA measured
-between hf-status invocations. The expected total honours the live command's
+between status runs. The expected total honours the live command's
 --include/--exclude patterns. Totals cached 12h, degrade to '?' offline.
 Read-only: never touches the cache.
 """
@@ -186,7 +186,7 @@ def main():
             pct = 100.0 * min(got, exp_bytes) / exp_bytes
             line = f"    progress: {fmt_g(got)} / {fmt_g(exp_bytes)} ({pct:.1f}%)"
             if pct >= 100.0:
-                line += "  COMPLETE - stale partials safe to hf-clear"
+                line += "  COMPLETE - stale partials safe to hf-tool --clear"
             elif repo in prev_repo and got > prev_repo[repo]:
                 rate = (got - prev_repo[repo]) / dt
                 eta = (exp_bytes - got) / rate if rate > 0 else -1

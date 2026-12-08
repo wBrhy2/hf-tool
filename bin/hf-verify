@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""hf-verify <repo_id> [--quiet] - prove a download really finished.
+"""hf-tool --verify <repo_id> [--quiet] - prove a download really finished.
 
 Checks that, for the revision recorded in refs/<branch> (default: main, else
 the newest snapshot dir), every file of the repo exists in the snapshot tree
@@ -18,7 +18,7 @@ import time
 QUIET = "--quiet" in sys.argv
 args = [a for a in sys.argv[1:] if a != "--quiet"]
 if not args:
-    print("usage: hf-verify <repo_id> [--quiet]")
+    print("usage: hf-tool --verify <repo_id> [--quiet]")
     sys.exit(2)
 repo = args[0]
 
@@ -123,7 +123,7 @@ if missing or bad:
         print(f"size mismatch {p}: {got} != {want} (blob truncated or stale)")
     left = glob.glob(os.path.join(rdir, "blobs", "*.incomplete"))
     if left:
-        print(f"{len(left)} .incomplete blob(s) on disk - rerun hf-resume to finish them")
+        print(f"{len(left)} .incomplete blob(s) on disk - rerun hf-tool --resume to finish them")
     fail(f"{repo}@{commit[:8]} incomplete: {len(missing)} missing, {len(bad)} wrong-size")
 
 if not QUIET:

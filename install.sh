@@ -10,7 +10,7 @@ for f in "$SRC"/hf-*; do
 done
 echo "installed:"; ls -1 "$PREFIX/bin"/hf-*
 
-if command -v tmux >/dev/null; then echo "tmux: $(tmux -V)"; else echo "WARNING: tmux not found - hf-resume needs it"; fi
+if command -v tmux >/dev/null; then echo "tmux: $(tmux -V)"; else echo "WARNING: tmux not found - hf-tool --resume needs it"; fi
 
 CONF_DIR="$HOME/.config/hf-tools"
 if [ ! -f "$CONF_DIR/hf-tools.conf" ]; then

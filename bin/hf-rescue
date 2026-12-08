@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# hf-rescue - make hub>=1.18 nonce partials (<sha>.<nonce8>.incomplete) resumable by a hub-1.17 client:
+# hf-tool --rescue - make hub>=1.18 nonce partials (<sha>.<nonce8>.incomplete) resumable by a hub-1.17 client:
 # per blob, keep the largest contiguous partial at the stable <sha>.incomplete name, delete the rest.
 # Groups containing sparse (hole-y, e.g. xet-written) partials are left untouched.
-# usage: hf-rescue [HUB] [dry|run]
-#        hf-rescue            interactive: list partial groups, pick one, rescue it
+# usage: hf-tool --rescue [HUB] [dry|run]
+#        hf-tool --rescue      interactive: list partial groups, pick one, rescue it
 set -euo pipefail
 
 CFG="${HF_TOOLS_CONFIG:-$HOME/.config/hf-tools/hf-tools.conf}"

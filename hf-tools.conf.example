@@ -11,14 +11,14 @@
 # Fallback: 'hf' from PATH.
 #HF_TOOLS_CLIENT=/opt/hf-1.17/bin/hf
 
-# Python that can import huggingface_hub (used by hf-status / hf-verify for
-# repo listings). Fallback: python next to HF_TOOLS_CLIENT.
+# Python that can import huggingface_hub (used by hf-tool --status and
+# --verify for repo listings). Fallback: python next to HF_TOOLS_CLIENT.
 #HF_TOOLS_PYTHON=/opt/hf-1.17/bin/python
 
 # Parallel files for hf download
 #HF_TOOLS_WORKERS=4
 
-# Where session logs land (tmux tee target, hf-status counters)
+# Where session logs land (tmux tee target, hf-tool --status counters)
 #HF_TOOLS_LOG_DIR=$HOME/.local/state/hf-tools
 
 # tmux session name prefix

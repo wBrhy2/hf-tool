@@ -39,8 +39,10 @@ All tools go through one command.
 
     hf-tool --resume
     hf-tool --clear
+    hf-tool --status
     hf-tool --stop
     hf-tool --cancel
+    hf-tool --verify
     hf-tool --rescue
 
 ### Resume an incomplete download
@@ -63,6 +65,23 @@ Pick a number. Confirm. The tool deletes the chosen partials.
 `hf-tool --clear --yes` deletes every stale partial. Pass repo ids to scope the
 list.
 
+### Show download progress
+
+    hf-tool --status
+
+The tool reads the hub cache. It changes nothing there.
+
+Per partial: size, expected size, percent, the delta since the last run, and
+an active or idle flag. Per repo: bytes done against the expected total, plus
+rate and ETA.
+
+The expected total follows the include and exclude patterns of the live
+download. File sizes come from a 12-hour cache, and a stale entry is marked.
+Offline, unknown sizes print as '?'.
+
+A rate needs two runs. The first run reports that it is measuring. Pass a hub
+dir to override the configured one.
+
 ### Stop a live download
 
     hf-tool --stop
@@ -82,6 +101,17 @@ The tool lists active downloads. The list is numbered.
 Pick a number. Confirm. The tool cancels the chosen download.
 
 `hf-tool --cancel --all` cancels every live download and sweeps pending partials.
+
+### Verify a completed download
+
+    hf-tool --verify <repo_id>
+
+The tool takes the repo file list from the hub. It checks that each file is in
+the cache at the expected size. A download can exit 0 and leave a partial
+behind. Verify fails on that.
+
+An unfetchable list skips the check and exits 0. `--quiet` prints only
+failures. The watchdog calls it after every download.
 
 ### Repair partials
 
